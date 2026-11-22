@@ -1,0 +1,7 @@
+# your own scratch files
+work/*
+!work/.keep
+# archives and editor leftovers
+*.tar.gz
+*.swp
+*~
