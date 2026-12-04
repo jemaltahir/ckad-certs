@@ -39,7 +39,7 @@ k() {
 
 need_cluster() {
   have kubectl || { echo "kubectl not found. Run this on the playground's dev-machine."; exit 1; }
-  k get nodes >/dev/null 2>&1 || { echo "kubectl can't reach the cluster from here. Run this on the playground's dev-machine."; exit 1; }
+  k get nodes --request-timeout=20s >/dev/null 2>&1 || { echo "kubectl can't reach the cluster from here. Run this on the playground's dev-machine."; exit 1; }
 }
 
 workers() { k get nodes -l '!node-role.kubernetes.io/control-plane' -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | sort; }
@@ -59,6 +59,20 @@ ingress_node() {
   echo "$n"
 }
 ingress_ip() { node_ip "$(ingress_node)"; }
+
+# Pods can't talk to each other until the networking plugin and CoreDNS are fully up.
+wait_network() {
+  local ns
+  case "$(cni_name)" in
+    calico) for ns in calico-system kube-system; do
+              if k -n "$ns" get ds calico-node >/dev/null 2>&1; then
+                k -n "$ns" rollout status ds/calico-node --timeout=300s || warn "calico-node is not ready yet"
+              fi
+            done ;;
+    cilium) k -n kube-system rollout status ds/cilium --timeout=300s || warn "cilium is not ready yet" ;;
+  esac
+  k -n kube-system rollout status deploy/coredns --timeout=180s || warn "CoreDNS is not ready yet"
+}
 
 cmd_tools() {
   say "Tools on the dev-machine (installing only what is missing)"
@@ -136,8 +150,9 @@ cmd_up() {
   fi
   kubectl config use-context "$CONTEXT" >/dev/null 2>&1 || true
 
-  say "Waiting for all nodes"
+  say "Waiting for all nodes, the networking plugin and cluster DNS"
   k wait --for=condition=Ready node --all --timeout=300s
+  wait_network
 
   say "Workers labelled, control plane tainted (workloads land on the workers, as in the exam)"
   local n
@@ -254,6 +269,23 @@ cmd_hosts() {
   echo "  Now 'curl http://mock.local/a' works without -H 'Host: ...'"
 }
 
+# in_pod <seconds> <command...>: run a command in the self-test's client Pod, with a hard time limit.
+in_pod() {
+  local limit=$1; shift
+  local kc=(kubectl)
+  if kubectl config get-contexts -o name 2>/dev/null | grep -qx "$CONTEXT"; then kc+=(--context "$CONTEXT"); fi
+  timeout "$limit" "${kc[@]}" -n ckad-selftest exec client -- "$@" >/dev/null 2>&1
+}
+# retry <times> <command...>: Pod networking can need a few seconds after a Pod starts.
+retry() {
+  local n=$1 i; shift
+  for i in $(seq 1 "$n"); do
+    if "$@"; then return 0; fi
+    [ "$i" = "$n" ] || sleep 3
+  done
+  return 1
+}
+
 cmd_selftest() {
   need_cluster
   FAILS=0
@@ -273,8 +305,28 @@ cmd_selftest() {
   k -n $NS wait --for=condition=Ready pod/server pod/client --timeout=180s >/dev/null 2>&1 \
     && ok "Test Pods started" || bad "Test Pods did not become Ready"
 
-  k -n $NS exec client -- wget -qO- -T 3 server >/dev/null 2>&1 && ok "Pod-to-Service traffic and DNS" || bad "Pod-to-Service traffic"
-  k -n $NS apply -f - >/dev/null <<'EOF'
+  # Every check that runs inside a Pod has a time limit, so a slow DNS lookup or a broken
+  # Pod network shows up as a FAIL here and can never stall the self-test.
+  echo "  ... testing Pod networking, DNS and NetworkPolicy (up to a minute)"
+  local SERVER_IP NET_OK=0
+  SERVER_IP=$(k -n $NS get pod server -o jsonpath='{.status.podIP}' 2>/dev/null || true)
+  if [ -n "$SERVER_IP" ] && retry 3 in_pod 15 wget -qO- -T 3 "http://$SERVER_IP"; then
+    NET_OK=1; ok "Pod network: Pod reaches Pod by IP"
+  else
+    bad "Pod network: the client Pod can't reach the server Pod at ${SERVER_IP:-<no IP>}"
+    echo "         look at: kubectl get po -A -o wide | grep -Ev 'Running|Completed'"
+  fi
+  if [ $NET_OK = 0 ]; then
+    bad "Cluster DNS and Service not tested, because the Pod network check failed"
+  elif retry 2 in_pod 25 nslookup "server.$NS.svc.cluster.local"; then
+    ok "Cluster DNS resolves Service names"
+    retry 2 in_pod 25 wget -qO- -T 3 server && ok "Service reachable by name" || bad "Service not reachable by name"
+  else
+    bad "Cluster DNS: lookup failed or timed out (kubectl -n kube-system get po -l k8s-app=kube-dns)"
+  fi
+
+  if [ $NET_OK = 1 ]; then
+    k -n $NS apply -f - >/dev/null <<'EOF'
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: {name: deny-server}
@@ -282,11 +334,14 @@ spec:
   podSelector: {matchLabels: {app: server}}
   policyTypes: [Ingress]
 EOF
-  sleep 5
-  if k -n $NS exec client -- wget -qO- -T 3 server >/dev/null 2>&1; then
-    bad "NetworkPolicy NOT enforced: restart the playground with Networking plugin calico or cilium"
-  else ok "NetworkPolicy enforced"; fi
-  k -n $NS delete netpol deny-server >/dev/null
+    sleep 5
+    if in_pod 15 wget -qO- -T 3 "http://$SERVER_IP"; then
+      bad "NetworkPolicy NOT enforced: restart the playground with Networking plugin calico or cilium"
+    else ok "NetworkPolicy enforced"; fi
+    k -n $NS delete netpol deny-server >/dev/null
+  else
+    bad "NetworkPolicy not tested, because the Pod network check failed"
+  fi
 
   k -n $NS create ingress selftest --class=nginx --rule="selftest.local/*=server:80" >/dev/null 2>&1 || true
   IP=$(ingress_ip)
