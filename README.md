@@ -24,7 +24,7 @@ only on the playground: its `ckad-lab.sh` expects the cluster to exist already.
 On the dev-machine:
 
 ```bash
-git clone -b iximiuz https://github.com/<your-username>/ckad-lab.git ~/ckad-certs
+git clone -b ckad-lab-iximiuz https://github.com/jemaltahir/ckad-certs.git ~/ckad-certs
 bash ~/ckad-certs/ckad-lab.sh all          # about 3-5 minutes
 source ~/.bashrc
 bash ~/ckad-certs/ckad-reset.sh A --reseed # seed the exam you want to work on
