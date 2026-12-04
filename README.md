@@ -1,44 +1,79 @@
-# ckad-lab
+# ckad-lab (iximiuz branch)
 
-A practice lab for the CKAD (Certified Kubernetes Application Developer) exam: a 3-node
-Kubernetes cluster on one Ubuntu machine, set up to work like the real exam, plus seed
-scripts for 82 original mock tasks in six mock exams.
+A practice lab for the CKAD (Certified Kubernetes Application Developer) exam that runs in
+your browser, on the iximiuz Labs
+[Kubernetes Cluster playground](https://labs.iximiuz.com/playgrounds/k8s-omni). The
+playground provides a real kubeadm cluster on four VMs; this branch adds what the 82 mock
+tasks need on top of it and makes the shell work like the real exam.
 
-- **Like the exam:** Kubernetes v1.37, only the `k` alias and completion, and every task
-  solved on a host you reach with `ssh`.
-- **One command** on a fresh Ubuntu machine installs everything and builds the cluster.
-- **Realistic tasks:** most start from something already broken or half-built, which the
-  seed scripts create for you.
+The `main` branch does the same on your own Ubuntu machine with minikube. Use this branch
+only on the playground: its `ckad-lab.sh` expects the cluster to exist already.
 
 > These are original practice tasks, not real exam questions.
 
-## Quick start
+## 1. Start the playground
 
-On a fresh Ubuntu machine (8 vCPUs and 48 GB RAM or more), as a normal user with sudo rights:
+1. Open the [playground page](https://labs.iximiuz.com/playgrounds/k8s-omni) and sign in.
+2. Set **Networking plugin** to **calico** (or cilium). The default, flannel, doesn't
+   enforce NetworkPolicy, so Tasks 13, 29, 43 and 59 couldn't be checked with it.
+3. Leave **Container runtime** on **containerd**, the runtime the exam uses.
+4. Start the playground and open the terminal of the **dev-machine**.
 
-```bash
-sudo apt-get update && sudo apt-get install -y git
-git clone https://github.com/<your-username>/ckad-lab.git ~/ckad-certs
-bash ~/ckad-certs/ckad-lab.sh all          # 10-15 minutes; asks for your sudo password
-```
+## 2. Set up the lab
 
-`all` installs Docker, kubectl, minikube, Helm, podman, yq and an SSH server, builds the
-cluster (falling back to the latest stable Kubernetes if minikube can't start v1.37.0),
-sets up the exam hosts and `/etc/hosts`, and runs a self-test that must end with
-`All checks passed.` Then open a new terminal and seed the exams:
+On the dev-machine:
 
 ```bash
-bash ~/ckad-certs/ckad-reset.sh all --reseed
+git clone -b iximiuz https://github.com/<your-username>/ckad-lab.git ~/ckad-certs
+bash ~/ckad-certs/ckad-lab.sh all          # about 3-5 minutes
+source ~/.bashrc
+bash ~/ckad-certs/ckad-reset.sh A --reseed # seed the exam you want to work on
 ```
 
-Clone into `~/ckad-certs`: the task texts and scripts refer to that path.
+`all` does this, and ends with a self-test that must say `All checks passed.`:
+
+- Installs the tools that are missing on the dev-machine: Helm, podman, yq, jq.
+- Makes `local-path` the default StorageClass, for the storage tasks.
+- Installs the ingress-nginx controller (IngressClass `nginx`) on ports 80 and 443 of
+  `node-01`, and maps the mock hostnames to it in `/etc/hosts`.
+- Installs metrics-server, for `kubectl top`.
+- Renames the kubeconfig context to `ckad`, which Task 67 expects.
+- Sets up the exam-style shell and the `ssh ckad90NN` task hosts.
+
+Clone into `~/ckad-certs`: the task texts and scripts refer to that path. A private
+repository can't be cloned from the playground without a token; the repository holds no
+secrets, so the simplest fix is to make it public.
+
+**Sessions are temporary.** By default the playground's VMs are destroyed when the session
+ends, so a new session means running the four commands again. Copy any answer files you
+want to keep before you stop.
+
+**Seed one exam at a time.** The workers have 2 vCPUs and 4 GB each, which is plenty for
+one mock exam but tight for all six at once.
+
+## 3. What differs from the task texts
+
+The task texts were written for the minikube lab. On the playground:
+
+| Where a task says | Use here |
+| --- | --- |
+| node `ckad` | `cplane-01` |
+| node `ckad-m02` (Tasks 63, 65) | `node-01` |
+| node `ckad-m03` (Task 65) | `node-02` |
+| `$(minikube -p ckad ip)` | works unchanged: a small stand-in command returns the IP of `node-01`, which serves the Ingress and every NodePort |
+| context `ckad` (Task 67) | works unchanged: the setup renames the context |
+| Kubernetes v1.37 | the version the playground ships; the self-test prints it on its first line |
+| `ckad-lab.sh preload`, `stop`, `start`, `destroy` | not needed: stop and restart the playground on its page |
+
+The stand-in is a 10-line script at `/usr/local/bin/minikube`. It is not minikube, and it
+answers only `minikube ip`.
 
 ## Layout
 
 ```
 ~/ckad-certs/
 ├── README.md
-├── ckad-lab.sh              # build and manage the cluster (all, install, up, selftest, hosts, sshhosts, shell, preload, stop, start, destroy)
+├── ckad-lab.sh              # set up the playground (all, tools, up, sshhosts, hosts, selftest, shell, status)
 ├── ckad-reset.sh            # wipe one exam's resources; add --reseed to seed it again
 ├── seeds/
 │   ├── ckad-mock-seed.sh    # Exams A and B (Tasks 1-30)
@@ -55,8 +90,7 @@ Clone into `~/ckad-certs`: the task texts and scripts refer to that path.
 ```
 
 The seed scripts write task input files to `~/ckad-mock`, `~/ckad-mock-c`, `~/ckad-mock-d`,
-`~/ckad-mock-e` and `~/ckad-mock-f`, outside the repository, because the task texts refer
-to those exact paths.
+`~/ckad-mock-e` and `~/ckad-mock-f` on the dev-machine.
 
 ## The mock exams
 
@@ -101,16 +135,14 @@ To get the learning shortcuts back: `bash ckad-lab.sh shell lab`. To return to e
 
 | Goal | Command |
 | --- | --- |
-| Score Exam A (all tasks / chosen tasks) | `bash checks/check-a.sh` / `bash checks/check-a.sh 4 13` |
 | Fresh copy of one exam | `bash ckad-reset.sh C --reseed` (A covers Exams A and B) |
-| Reset without reseeding | `bash ckad-reset.sh D` |
-| Fresh copy of everything | `bash ckad-reset.sh all --reseed` |
+| Score Exam A (all tasks / chosen tasks) | `bash checks/check-a.sh` / `bash checks/check-a.sh 4 13` |
+| Cluster overview: nodes, networking plugin, Ingress address | `bash ckad-lab.sh status` |
+| Run the self-test again | `bash ckad-lab.sh selftest` |
 | YAML fault practice | `bash yaml-lab/make-broken.sh`, then work in `~/ckad-yaml-lab` |
-| Pause / resume the cluster | `bash ckad-lab.sh stop` / `bash ckad-lab.sh start` |
-| Rebuild the cluster | `bash ckad-lab.sh destroy && bash ckad-lab.sh up` |
+| End the session | Stop the playground on its page |
 
-Work on tasks from `~/ckad-certs/work`, so your own YAML files stay in one place:
-`cd ~/ckad-certs/work && rm -f t*.yaml` gives you a clean start.
+Work on tasks from `~/ckad-certs/work`, so your own YAML files stay in one place.
 
 ## Settings
 
@@ -118,10 +150,8 @@ Work on tasks from `~/ckad-certs/work`, so your own YAML files stay in one place
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `K8S_VERSION` | `v1.37.0` | The exam's version. Use `K8S_VERSION=stable` for the latest release |
-| `NODE_CPUS` | `2` | vCPUs per node (3 nodes on an 8 vCPU machine) |
-| `NODE_MEM` | `12g` | Memory per node |
-| `TAINT_CP` | `1` | Keep workloads off the control plane, as in the exam |
+| `INGRESS_NODE` | the first worker (`node-01`) | Node that serves the Ingress on ports 80 and 443 |
+| `CONTEXT` | `ckad` | Name the kubeconfig context is renamed to |
 
 ## Credits
 
@@ -132,3 +162,4 @@ Work on tasks from `~/ckad-certs/work`, so your own YAML files stay in one place
   [dgkanatsios/CKAD-exercises](https://github.com/dgkanatsios/CKAD-exercises),
   [tariqm/CKAD-2026](https://github.com/tariqm/CKAD-2026) and
   [sailor-sh/CK-X](https://github.com/sailor-sh/CK-X). All tasks here are written fresh.
+- This branch runs on [iximiuz Labs](https://labs.iximiuz.com/) playgrounds.

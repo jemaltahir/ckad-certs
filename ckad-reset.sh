@@ -6,6 +6,32 @@ set -uo pipefail
 DIR=$(cd "$(dirname "$0")" && pwd)
 SEEDS="$DIR/seeds"
 
+# Delete one entry of a host directory on every node, through a short-lived Pod per node.
+# Works on any cluster, with no ssh to the nodes.   clean_hostpath <host-dir> <entry>
+clean_hostpath() {
+  local n i=0
+  for n in $(kubectl get nodes -o jsonpath='{.items[*].metadata.name}'); do
+    i=$((i + 1))
+    kubectl apply -f - >/dev/null 2>&1 <<EOF || true
+apiVersion: v1
+kind: Pod
+metadata: {name: ckad-clean-$i, namespace: default, labels: {app: ckad-clean}}
+spec:
+  nodeName: $n
+  restartPolicy: Never
+  tolerations: [{operator: Exists}]
+  containers:
+  - name: clean
+    image: busybox:1.36
+    command: ["rm", "-rf", "/host/$2"]
+    volumeMounts: [{name: host, mountPath: /host}]
+  volumes: [{name: host, hostPath: {path: $1}}]
+EOF
+  done
+  kubectl -n default wait --for=jsonpath='{.status.phase}'=Succeeded pod -l app=ckad-clean --timeout=90s >/dev/null 2>&1 || true
+  kubectl -n default delete pod -l app=ckad-clean --ignore-not-found >/dev/null 2>&1 || true
+}
+
 reset_ab() {
   kubectl delete ns mars venus helm-ns jupiter saturn quota-ns netpol web-ing orbit \
     pluto mercury prod-kz legacy metrics-ns neptune netpol-b --ignore-not-found
@@ -32,7 +58,7 @@ reset_e() {
   kubectl config delete-context e-dev >/dev/null 2>&1 || true
   kubectl config delete-context ckad-broken >/dev/null 2>&1 || true
   kubectl config use-context ckad >/dev/null 2>&1 || true
-  minikube -p ckad ssh -n ckad-m02 -- sudo rm -rf /mnt/e-store >/dev/null 2>&1 || true
+  clean_hostpath /mnt e-store
   helm repo remove podinfo >/dev/null 2>&1 || true
   rm -rf ~/ckad-mock-e
 }
